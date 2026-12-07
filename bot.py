@@ -44,6 +44,8 @@ DEFAULT_VIP_LINK = (
     or os.getenv("VIP_CHANNEL_LINK")
     or "https://t.me/+nQIMjGjxR6gzNDJl"
 ).strip()
+DEFAULT_LEAVE_BTN_TEXT = "🔥 Join VIP Channel Again"
+DEFAULT_LEAVE_BTN_URL = DEFAULT_VIP_LINK
 DEFAULT_REG_LINK = "https://www.khelv19.com/#/register?invitationCode=89414517627"
 DEFAULT_PANEL_LINK = "https://www.khelv19.com/#/register?invitationCode=89414517627"
 DEFAULT_ADMIN_LINK = "https://t.me/myselfvipulkumar"
@@ -137,6 +139,8 @@ def init_db() -> None:
     defaults = {
         "welcome_message": DEFAULT_WELCOME_MESSAGE,
         "leave_message": DEFAULT_LEAVE_MESSAGE,
+        "leave_btn_text": DEFAULT_LEAVE_BTN_TEXT,
+        "leave_btn_url": DEFAULT_LEAVE_BTN_URL,
         "vip_link": DEFAULT_VIP_LINK,
         "reg_link": DEFAULT_REG_LINK,
         "panel_link": DEFAULT_PANEL_LINK,
@@ -307,13 +311,20 @@ def is_valid_url(url: str) -> bool:
     return url.startswith(("http://", "https://", "tg://"))
 
 
-def build_action_keyboard() -> InlineKeyboardMarkup:
+def build_action_keyboard(include_leave_button: bool = False) -> InlineKeyboardMarkup:
     vip_link = get_setting("vip_link", DEFAULT_VIP_LINK).strip()
     reg_link = get_setting("reg_link", DEFAULT_REG_LINK).strip()
     panel_link = get_setting("panel_link", DEFAULT_PANEL_LINK).strip()
     admin_link = get_setting("admin_link", DEFAULT_ADMIN_LINK).strip()
 
     rows: list[list[InlineKeyboardButton]] = []
+
+    if include_leave_button:
+        leave_btn_text = get_setting("leave_btn_text", DEFAULT_LEAVE_BTN_TEXT).strip() or DEFAULT_LEAVE_BTN_TEXT
+        leave_btn_url = get_setting("leave_btn_url", vip_link or DEFAULT_LEAVE_BTN_URL).strip()
+        if is_valid_url(leave_btn_url):
+            rows.append([InlineKeyboardButton(leave_btn_text, url=leave_btn_url)])
+
     if is_valid_url(vip_link):
         rows.append([InlineKeyboardButton("👑 Join VIP Channel", url=vip_link)])
     if is_valid_url(reg_link):
@@ -329,6 +340,12 @@ def build_action_keyboard() -> InlineKeyboardMarkup:
 def admin_panel_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         [
+            [
+                InlineKeyboardButton(
+                    "📩 Broadcast Leave to Left Users",
+                    callback_data="broadcast_leave_left",
+                )
+            ],
             [
                 InlineKeyboardButton(
                     "🚀 Broadcast Leave to All Started Users",
@@ -349,6 +366,14 @@ def admin_panel_keyboard() -> InlineKeyboardMarkup:
                 ),
                 InlineKeyboardButton(
                     "✏️ Edit Leave Msg", callback_data="edit_leave_msg"
+                ),
+            ],
+            [
+                InlineKeyboardButton(
+                    "🔘 Edit Leave Button Text", callback_data="edit_leave_btn_text"
+                ),
+                InlineKeyboardButton(
+                    "🔗 Edit Leave Button Link", callback_data="edit_leave_btn_url"
                 ),
             ],
             [
@@ -441,15 +466,20 @@ async def send_chunked_text(bot, chat_id: int, text: str) -> None:
 
 def admin_summary_text() -> str:
     started_count = len(get_started_users())
-    left_count = len(get_left_users())
+    left_rows = get_left_users()
+    left_count = len(left_rows)
+    pending_left = sum(1 for r in left_rows if r[4] == 0)
     vip_link = html.escape(get_setting("vip_link", DEFAULT_VIP_LINK))
+    leave_btn_text = html.escape(get_setting("leave_btn_text", DEFAULT_LEAVE_BTN_TEXT))
+    leave_btn_url = html.escape(get_setting("leave_btn_url", DEFAULT_LEAVE_BTN_URL))
     return (
         "<b>🛠 Admin Panel — VIPUL X TRADER VIP</b>\n\n"
         f"• Channel ID: <code>{GROUP_ID}</code>\n"
         f"• VIP Channel Link: <code>{vip_link}</code>\n"
+        f"• Leave Button: <b>{leave_btn_text}</b> -> <code>{leave_btn_url}</code>\n"
         f"• Total Started Users: <b>{started_count}</b>\n"
-        f"• Recorded Left Users: <b>{left_count}</b>\n\n"
-        "नीचे दिए गए बटन से मैसेज, VIP चैनल लिंक या ब्रॉडकास्ट मैनेज करें:"
+        f"• Recorded Left Users: <b>{left_count}</b> (Pending: <b>{pending_left}</b>)\n\n"
+        "नीचे दिए गए बटन से मैसेज, लेफ्ट यूज़र बटन, लिंक्स या ब्रॉडकास्ट मैनेज करें:"
     )
 
 
@@ -474,7 +504,7 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             context.bot,
             chat_id=user.id,
             text=msg_text,
-            reply_markup=build_action_keyboard(),
+            reply_markup=build_action_keyboard(include_leave_button=False),
         )
 
 
@@ -486,6 +516,56 @@ async def admin_panel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         admin_summary_text(),
         parse_mode=ParseMode.HTML,
         reply_markup=admin_panel_keyboard(),
+    )
+
+
+async def broadcast_leave_to_left_users(
+    context: ContextTypes.DEFAULT_TYPE, notify_chat_id: int
+) -> None:
+    left_rows = get_left_users()
+    if not left_rows:
+        await context.bot.send_message(
+            chat_id=notify_chat_id,
+            text="अभी तक कोई Left User रिकॉर्ड नहीं हुआ है।",
+        )
+        return
+
+    leave_tpl = get_setting("leave_message", DEFAULT_LEAVE_MESSAGE)
+    keyboard = build_action_keyboard(include_leave_button=True)
+
+    sent = 0
+    blocked_or_no_dm = 0
+    other_failed = 0
+
+    for user_id, first_name, _username, _left_at, _leave_sent, _rewelcomed in left_rows:
+        text = format_template(leave_tpl, first_name)
+        try:
+            await send_safe_html(
+                context.bot,
+                chat_id=user_id,
+                text=text,
+                reply_markup=keyboard,
+            )
+            mark_leave_sent(user_id)
+            sent += 1
+            await asyncio.sleep(0.05)
+        except Forbidden:
+            blocked_or_no_dm += 1
+            logger.info("Cannot DM left user %s (no /start or blocked)", user_id)
+        except TelegramError as exc:
+            other_failed += 1
+            logger.warning("Leave broadcast failed for left user %s: %s", user_id, exc)
+
+    await context.bot.send_message(
+        chat_id=notify_chat_id,
+        text=(
+            "<b>📩 Left Users Broadcast पूरा हुआ</b>\n\n"
+            f"• कुल Left Users: <b>{len(left_rows)}</b>\n"
+            f"• सफलतापूर्वक भेजा गया: <b>{sent}</b>\n"
+            f"• DM बंद / /start नहीं किया: <b>{blocked_or_no_dm}</b>\n"
+            f"• अन्य एरर: <b>{other_failed}</b>"
+        ),
+        parse_mode=ParseMode.HTML,
     )
 
 
@@ -501,7 +581,7 @@ async def broadcast_leave_to_started_users(
         return
 
     leave_tpl = get_setting("leave_message", DEFAULT_LEAVE_MESSAGE)
-    keyboard = build_action_keyboard()
+    keyboard = build_action_keyboard(include_leave_button=True)
 
     sent = 0
     failed = 0
@@ -527,7 +607,7 @@ async def broadcast_leave_to_started_users(
     await context.bot.send_message(
         chat_id=notify_chat_id,
         text=(
-            "<b>📢 Leave Message Broadcast पूरा हुआ</b>\n\n"
+            "<b>📢 Leave Message Broadcast (All Started Users) पूरा हुआ</b>\n\n"
             f"• कुल /start Users: <b>{len(users)}</b>\n"
             f"• सफलतापूर्वक भेजा गया: <b>{sent}</b>\n"
             f"• नहीं भेजा जा सका: <b>{failed}</b>"
@@ -601,6 +681,14 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         await send_chunked_text(context.bot, chat_id, "\n".join(lines))
         return
 
+    if data == "broadcast_leave_left":
+        await context.bot.send_message(
+            chat_id=chat_id,
+            text="⏳ सभी Left Users को Leave Message भेजा जा रहा है...",
+        )
+        await broadcast_leave_to_left_users(context, chat_id)
+        return
+
     if data == "broadcast_leave_started":
         await context.bot.send_message(
             chat_id=chat_id,
@@ -617,6 +705,14 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         "edit_leave_msg": (
             "leave_message",
             "✏️ नया <b>Leave Message</b> भेजें (HTML, <code>{first_name}</code> और <code>&lt;tg-emoji&gt;</code> इस्तेमाल कर सकते हैं):",
+        ),
+        "edit_leave_btn_text": (
+            "leave_btn_text",
+            "🔘 <b>Leave Button</b> का नया नाम/टेक्स्ट भेजें (जैसे <code>🔥 Join VIP Channel Again</code>):",
+        ),
+        "edit_leave_btn_url": (
+            "leave_btn_url",
+            "🔗 <b>Leave Button</b> का नया लिंक भेजें (<code>https://...</code> से शुरू होना चाहिए):",
         ),
         "edit_vip_link": (
             "vip_link",
@@ -671,7 +767,8 @@ async def handle_admin_text_input(
         await msg.reply_text("⚠️ खाली टेक्स्ट मान्य नहीं है। कृपया सही टेक्स्ट या लिंक भेजें।")
         return
 
-    if setting_key in {"vip_link", "reg_link", "panel_link", "admin_link"} and not is_valid_url(raw_text):
+    url_keys = {"leave_btn_url", "vip_link", "reg_link", "panel_link", "admin_link"}
+    if setting_key in url_keys and not is_valid_url(raw_text):
         await msg.reply_text(
             "⚠️ लिंक <code>https://</code>, <code>http://</code> या <code>tg://</code> से शुरू होना चाहिए। कृपया दोबारा भेजें।",
             parse_mode=ParseMode.HTML,
@@ -726,7 +823,7 @@ async def track_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) 
                     context.bot,
                     chat_id=member.id,
                     text=welcome_text,
-                    reply_markup=build_action_keyboard(),
+                    reply_markup=build_action_keyboard(include_leave_button=False),
                 )
                 logger.info("Sent rejoin welcome DM to %s", member.id)
             except Forbidden:
