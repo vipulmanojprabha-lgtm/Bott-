@@ -39,6 +39,11 @@ GROUP_ID = int(os.getenv("GROUP_ID", "-1003976156078").strip())
 DB_PATH = os.getenv("DB_PATH", "users.db").strip() or "users.db"
 PORT = int(os.getenv("PORT", "10000").strip())
 
+DEFAULT_VIP_LINK = (
+    os.getenv("VIP_GROUP_LINK")
+    or os.getenv("VIP_CHANNEL_LINK")
+    or "https://t.me/+nQIMjGjxR6gzNDJl"
+).strip()
 DEFAULT_REG_LINK = "https://www.khelv19.com/#/register?invitationCode=89414517627"
 DEFAULT_PANEL_LINK = "https://www.khelv19.com/#/register?invitationCode=89414517627"
 DEFAULT_ADMIN_LINK = "https://t.me/myselfvipulkumar"
@@ -59,9 +64,9 @@ DEFAULT_LEAVE_MESSAGE = """<tg-emoji emoji-id="5440431182602842059">👋</tg-emo
 
 <b>आपने शायद गलती से हमारा VIP Group Leave कर दिया है।</b> <tg-emoji emoji-id="5463137996091962323">😭</tg-emoji>
 
-<i>कोई बात नहीं! मैं नीचे दोबारा VIP Group और जरूरी लिंक्स दे रहा हूँ।</i>
+<i>कोई बात नहीं! मैं नीचे दोबारा VIP Channel और जरूरी लिंक्स दे रहा हूँ।</i>
 
-<tg-emoji emoji-id="6323267435487041753">❤️‍🔥</tg-emoji> <b>एक बार फिर से Join कर लीजिए और हमारे VIP Group के Trading Signals और Predictions का फायदा उठाइए।</b>
+<tg-emoji emoji-id="6323267435487041753">❤️‍🔥</tg-emoji> <b>एक बार फिर से Join कर लीजिए और हमारे VIP Channel के Trading Signals और Predictions का फायदा उठाइए।</b>
 
 👇 नीचे दिए गए बटन पर क्लिक करके वापस आ जाइए!"""
 
@@ -132,6 +137,7 @@ def init_db() -> None:
     defaults = {
         "welcome_message": DEFAULT_WELCOME_MESSAGE,
         "leave_message": DEFAULT_LEAVE_MESSAGE,
+        "vip_link": DEFAULT_VIP_LINK,
         "reg_link": DEFAULT_REG_LINK,
         "panel_link": DEFAULT_PANEL_LINK,
         "admin_link": DEFAULT_ADMIN_LINK,
@@ -302,11 +308,14 @@ def is_valid_url(url: str) -> bool:
 
 
 def build_action_keyboard() -> InlineKeyboardMarkup:
+    vip_link = get_setting("vip_link", DEFAULT_VIP_LINK).strip()
     reg_link = get_setting("reg_link", DEFAULT_REG_LINK).strip()
     panel_link = get_setting("panel_link", DEFAULT_PANEL_LINK).strip()
     admin_link = get_setting("admin_link", DEFAULT_ADMIN_LINK).strip()
 
     rows: list[list[InlineKeyboardButton]] = []
+    if is_valid_url(vip_link):
+        rows.append([InlineKeyboardButton("👑 Join VIP Channel", url=vip_link)])
     if is_valid_url(reg_link):
         rows.append([InlineKeyboardButton("📝 Registration Link", url=reg_link)])
     if is_valid_url(panel_link):
@@ -344,16 +353,21 @@ def admin_panel_keyboard() -> InlineKeyboardMarkup:
             ],
             [
                 InlineKeyboardButton(
-                    "🔗 Edit Reg Link", callback_data="edit_reg_link"
+                    "👑 Set VIP Channel", callback_data="edit_vip_link"
                 ),
                 InlineKeyboardButton(
-                    "🔗 Edit Panel Link", callback_data="edit_panel_link"
+                    "🔗 Edit Reg Link", callback_data="edit_reg_link"
                 ),
             ],
             [
                 InlineKeyboardButton(
+                    "🔗 Edit Panel Link", callback_data="edit_panel_link"
+                ),
+                InlineKeyboardButton(
                     "🔗 Edit Contact Admin Link", callback_data="edit_admin_link"
                 ),
+            ],
+            [
                 InlineKeyboardButton(
                     "❌ Cancel Edit", callback_data="cancel_edit"
                 ),
@@ -425,6 +439,20 @@ async def send_chunked_text(bot, chat_id: int, text: str) -> None:
         )
 
 
+def admin_summary_text() -> str:
+    started_count = len(get_started_users())
+    left_count = len(get_left_users())
+    vip_link = html.escape(get_setting("vip_link", DEFAULT_VIP_LINK))
+    return (
+        "<b>🛠 Admin Panel — VIPUL X TRADER VIP</b>\n\n"
+        f"• Channel ID: <code>{GROUP_ID}</code>\n"
+        f"• VIP Channel Link: <code>{vip_link}</code>\n"
+        f"• Total Started Users: <b>{started_count}</b>\n"
+        f"• Recorded Left Users: <b>{left_count}</b>\n\n"
+        "नीचे दिए गए बटन से मैसेज, VIP चैनल लिंक या ब्रॉडकास्ट मैनेज करें:"
+    )
+
+
 async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user = update.effective_user
     chat = update.effective_chat
@@ -434,14 +462,8 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     record_started_user(user.id, user.first_name or "Member", user.username)
 
     if user.id == ADMIN_ID:
-        started_count = len(get_started_users())
-        left_count = len(get_left_users())
         await update.message.reply_text(
-            "<b>🛠 Admin Panel — VIPUL X TRADER VIP</b>\n\n"
-            f"• Channel ID: <code>{GROUP_ID}</code>\n"
-            f"• Total Started Users: <b>{started_count}</b>\n"
-            f"• Recorded Left Users: <b>{left_count}</b>\n\n"
-            "नीचे दिए गए बटन से मैसेज, लिंक्स या ब्रॉडकास्ट मैनेज करें:",
+            admin_summary_text(),
             parse_mode=ParseMode.HTML,
             reply_markup=admin_panel_keyboard(),
         )
@@ -460,12 +482,8 @@ async def admin_panel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     user = update.effective_user
     if not user or user.id != ADMIN_ID:
         return
-    started_count = len(get_started_users())
-    left_count = len(get_left_users())
     await update.message.reply_text(
-        "<b>🛠 Admin Panel — VIPUL X TRADER VIP</b>\n\n"
-        f"• Total Started Users: <b>{started_count}</b>\n"
-        f"• Recorded Left Users: <b>{left_count}</b>",
+        admin_summary_text(),
         parse_mode=ParseMode.HTML,
         reply_markup=admin_panel_keyboard(),
     )
@@ -600,6 +618,10 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             "leave_message",
             "✏️ नया <b>Leave Message</b> भेजें (HTML, <code>{first_name}</code> और <code>&lt;tg-emoji&gt;</code> इस्तेमाल कर सकते हैं):",
         ),
+        "edit_vip_link": (
+            "vip_link",
+            "👑 नया <b>VIP Channel Link</b> भेजें (जैसे <code>https://t.me/+nQIMjGjxR6gzNDJl</code>):",
+        ),
         "edit_reg_link": (
             "reg_link",
             "🔗 नया <b>Registration Link</b> भेजें (<code>https://...</code> से शुरू होना चाहिए):",
@@ -649,7 +671,7 @@ async def handle_admin_text_input(
         await msg.reply_text("⚠️ खाली टेक्स्ट मान्य नहीं है। कृपया सही टेक्स्ट या लिंक भेजें।")
         return
 
-    if setting_key in {"reg_link", "panel_link", "admin_link"} and not is_valid_url(raw_text):
+    if setting_key in {"vip_link", "reg_link", "panel_link", "admin_link"} and not is_valid_url(raw_text):
         await msg.reply_text(
             "⚠️ लिंक <code>https://</code>, <code>http://</code> या <code>tg://</code> से शुरू होना चाहिए। कृपया दोबारा भेजें।",
             parse_mode=ParseMode.HTML,
