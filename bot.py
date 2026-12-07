@@ -1,62 +1,58 @@
 import html
+import logging
 import os
 import sqlite3
+from dotenv import load_dotenv
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ChatMemberStatus, ParseMode
+from telegram.error import Forbidden, TelegramError
 from telegram.ext import (
-    ApplicationBuilder,
+    Application,
     CallbackQueryHandler,
     ChatMemberHandler,
     CommandHandler,
     ContextTypes,
-    MessageHandler,
-    filters,
 )
 
-# ================= CONFIG =================
+load_dotenv()
+
+logging.basicConfig(
+    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+    level=logging.INFO,
+)
+logger = logging.getLogger(__name__)
+
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
-ADMIN_ID = int(os.getenv("ADMIN_ID", "0") or "0")
-GROUP_ID_RAW = os.getenv("GROUP_ID", "").strip()
-GROUP_ID = int(GROUP_ID_RAW) if GROUP_ID_RAW else None
-VIP_GROUP_LINK_ENV = os.getenv("VIP_GROUP_LINK", "").strip()
-DB_FILE = "bot_data.db"
+ADMIN_ID = int(os.getenv("ADMIN_ID", "6054005253"))
+GROUP_ID = int(os.getenv("GROUP_ID", "-1003976156078"))
+VIP_GROUP_LINK = os.getenv("VIP_GROUP_LINK", "https://t.me/+nQIMjGjxR6gzNDJl").strip()
+DB_PATH = os.getenv("DB_PATH", "users.db")
 
-DEFAULT_FAREWELL_MSG = (
-    "👋 क्या हाल है, {user_name} भाई!\n\n"
-    "आपने शायद गलती से हमारा VIP Group Leave कर दिया है। 😢\n\n"
-    "कोई बात नहीं! मैं नीचे दोबारा VIP Group का लिंक दे रहा हूँ।\n\n"
-    "🔥 एक बार फिर से Join कर लीजिए और हमारे VIP Group के Trading Signals और Predictions का फायदा उठाइए।\n\n"
-    "👇 नीचे दिए गए बटन पर क्लिक करके वापस आ जाइए!"
-)
+DEFAULT_LEAVE_MESSAGE = """<tg-emoji emoji-id="5440431182602842059">👋</tg-emoji> क्या हाल है, {first_name} भाई!
+
+<b>आपने शायद गलती से हमारा VIP Group Leave कर दिया है।</b> <tg-emoji emoji-id="5463137996091962323">😭</tg-emoji>
+
+<i>कोई बात नहीं! मैं नीचे दोबारा VIP Group का लिंक दे रहा हूँ।</i>
+
+<tg-emoji emoji-id="6323267435487041753">❤️‍🔥</tg-emoji> <b>एक बार फिर से Join कर लीजिए और हमारे VIP Group के Trading Signals और Predictions का फायदा उठाइए।</b>
+
+👇 नीचे दिए गए बटन पर क्लिक करके वापस आ जाइए!"""
 
 
-# ================= DATABASE =================
-def init_db():
-    conn = sqlite3.connect(DB_FILE)
+def init_db() -> None:
+    conn = sqlite3.connect(DB_PATH)
     cur = conn.cursor()
-
-    cur.execute(
-        """
-        CREATE TABLE IF NOT EXISTS started_users (
-            user_id INTEGER PRIMARY KEY,
-            first_name TEXT,
-            username TEXT,
-            started_at TEXT DEFAULT CURRENT_TIMESTAMP
-        )
-        """
-    )
-
     cur.execute(
         """
         CREATE TABLE IF NOT EXISTS left_users (
             user_id INTEGER PRIMARY KEY,
             first_name TEXT,
             username TEXT,
-            left_at TEXT DEFAULT CURRENT_TIMESTAMP
+            left_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            notified INTEGER DEFAULT 0
         )
         """
     )
-
     cur.execute(
         """
         CREATE TABLE IF NOT EXISTS settings (
@@ -65,226 +61,208 @@ def init_db():
         )
         """
     )
-
-    defaults = {
-        "register_link": VIP_GROUP_LINK_ENV or "https://t.me/+nQIMjGjxR6gzNDJl",
-        "panel_link": "https://t.me/myselfvipulkumar",
-        "admin_link": "https://t.me/myselfvipulkumar",
-        "farewell_msg": DEFAULT_FAREWELL_MSG,
-    }
-
-    for k, v in defaults.items():
-        cur.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", (k, v))
-
+    cur.execute(
+        "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",
+        ("leave_message", DEFAULT_LEAVE_MESSAGE),
+    )
+    cur.execute(
+        "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",
+        ("vip_link", VIP_GROUP_LINK),
+    )
     conn.commit()
     conn.close()
 
 
-def get_setting(key: str) -> str:
-    conn = sqlite3.connect(DB_FILE)
+def get_setting(key: str, default: str) -> str:
+    conn = sqlite3.connect(DB_PATH)
     cur = conn.cursor()
     cur.execute("SELECT value FROM settings WHERE key = ?", (key,))
     row = cur.fetchone()
     conn.close()
-    return row[0] if row else ""
+    return row[0] if row and row[0] else default
 
 
-def set_setting(key: str, value: str):
-    conn = sqlite3.connect(DB_FILE)
-    cur = conn.cursor()
-    cur.execute(
-        "INSERT INTO settings (key, value) VALUES (?, ?) "
-        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        (key, value),
-    )
-    conn.commit()
-    conn.close()
-
-
-def add_started_user(user_id: int, first_name: str, username: str):
-    conn = sqlite3.connect(DB_FILE)
+def record_left_user(user_id: int, first_name: str, username: str | None) -> None:
+    conn = sqlite3.connect(DB_PATH)
     cur = conn.cursor()
     cur.execute(
         """
-        INSERT INTO started_users (user_id, first_name, username)
-        VALUES (?, ?, ?)
-        ON CONFLICT(user_id) DO UPDATE SET
-            first_name = excluded.first_name,
-            username = excluded.username
-        """,
-        (user_id, first_name or "", username or ""),
-    )
-    cur.execute("DELETE FROM left_users WHERE user_id = ?", (user_id,))
-    conn.commit()
-    conn.close()
-
-
-def add_left_user(user_id: int, first_name: str, username: str):
-    conn = sqlite3.connect(DB_FILE)
-    cur = conn.cursor()
-    cur.execute(
-        """
-        INSERT INTO left_users (user_id, first_name, username)
-        VALUES (?, ?, ?)
+        INSERT INTO left_users (user_id, first_name, username, left_at, notified)
+        VALUES (?, ?, ?, CURRENT_TIMESTAMP, 0)
         ON CONFLICT(user_id) DO UPDATE SET
             first_name = excluded.first_name,
             username = excluded.username,
-            left_at = CURRENT_TIMESTAMP
+            left_at = CURRENT_TIMESTAMP,
+            notified = 0
         """,
-        (user_id, first_name or "", username or ""),
+        (user_id, first_name or "Member", username or ""),
     )
     conn.commit()
     conn.close()
 
 
-def get_started_users():
-    conn = sqlite3.connect(DB_FILE)
+def mark_user_left_active(user_id: int) -> None:
+    conn = sqlite3.connect(DB_PATH)
     cur = conn.cursor()
-    cur.execute("SELECT user_id, first_name, username FROM started_users ORDER BY started_at DESC")
+    cur.execute(
+        "UPDATE left_users SET notified = 0 WHERE user_id = ?",
+        (user_id,),
+    )
+    conn.commit()
+    conn.close()
+
+
+def get_pending_left_users() -> list[tuple[int, str]]:
+    conn = sqlite3.connect(DB_PATH)
+    cur = conn.cursor()
+    cur.execute(
+        "SELECT user_id, first_name FROM left_users WHERE notified = 0"
+    )
     rows = cur.fetchall()
     conn.close()
-    return rows
+    return [(r[0], r[1] or "Member") for r in rows]
 
 
-def get_left_users():
-    conn = sqlite3.connect(DB_FILE)
+def mark_notified(user_id: int) -> None:
+    conn = sqlite3.connect(DB_PATH)
     cur = conn.cursor()
-    cur.execute("SELECT user_id, first_name, username, left_at FROM left_users ORDER BY left_at DESC")
-    rows = cur.fetchall()
+    cur.execute("UPDATE left_users SET notified = 1 WHERE user_id = ?", (user_id,))
+    conn.commit()
     conn.close()
-    return rows
 
 
-def is_admin(user_id: int) -> bool:
-    return ADMIN_ID != 0 and user_id == ADMIN_ID
+def build_leave_text(first_name: str) -> str:
+    template = get_setting("leave_message", DEFAULT_LEAVE_MESSAGE)
+    safe_name = html.escape(first_name or "Member")
+    return template.replace("{first_name}", safe_name)
 
 
-# ================= KEYBOARDS & MESSAGE FORMATTERS =================
-def get_vip_group_url() -> str:
-    if VIP_GROUP_LINK_ENV.startswith(("http://", "https://")):
-        return VIP_GROUP_LINK_ENV
-    stored = get_setting("register_link").strip()
-    if stored.startswith(("http://", "https://")):
-        return stored
-    return "https://t.me/+nQIMjGjxR6gzNDJl"
-
-
-def build_rejoin_keyboard() -> InlineKeyboardMarkup:
-    vip_url = get_vip_group_url()
+def build_leave_keyboard() -> InlineKeyboardMarkup:
+    link = get_setting("vip_link", VIP_GROUP_LINK)
     return InlineKeyboardMarkup(
-        [[InlineKeyboardButton("❤️ REJOIN VIP GROUP", url=vip_url)]]
+        [[InlineKeyboardButton("🔥 Join VIP Again", url=link)]]
     )
 
 
-def build_action_keyboard() -> InlineKeyboardMarkup:
-    register_url = get_vip_group_url()
-    panel_url = get_setting("panel_link").strip()
-    admin_url = get_setting("admin_link").strip()
-
-    rows = []
-    top_row = []
-    if panel_url.startswith(("http://", "https://")):
-        top_row.append(InlineKeyboardButton("⚡ 𝐒𝐮𝐫𝐞𝐒𝐡𝐨𝐭 𝐏𝐚𝐧𝐞𝐥 🔥", url=panel_url))
-    if register_url.startswith(("http://", "https://")):
-        top_row.append(InlineKeyboardButton("❤️ REJOIN VIP GROUP", url=register_url))
-    if top_row:
-        rows.append(top_row)
-
-    if admin_url.startswith(("http://", "https://")):
-        rows.append([InlineKeyboardButton("🛡️ 𝐒𝐮𝐩𝐩𝐨𝐫𝐭 / 𝐀𝐝𝐦𝐢𝐧 📞", url=admin_url)])
-
-    return InlineKeyboardMarkup(rows)
-
-
-def build_admin_panel_keyboard() -> InlineKeyboardMarkup:
-    started_count = len(get_started_users())
-    left_count = len(get_left_users())
-
+def admin_panel_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         [
             [
-                InlineKeyboardButton(f"📋 𝐒𝐭𝐚𝐫𝐭 𝐔𝐬𝐞𝐫𝐬 ({started_count})", callback_data="admin_start_list"),
-                InlineKeyboardButton(f"🚪 𝐋𝐞𝐟𝐭 𝐔𝐬𝐞𝐫𝐬 ({left_count})", callback_data="admin_left_list"),
+                InlineKeyboardButton(
+                    "📢 Broadcast Left Users", callback_data="broadcast_left_users"
+                )
             ],
             [
-                InlineKeyboardButton("💔 𝐄𝐝𝐢𝐭 𝐋𝐞𝐚𝐯𝐞 𝐌𝐬𝐠", callback_data="set_farewell_msg"),
-                InlineKeyboardButton("📣 𝐁𝐫𝐨𝐚𝐝𝐜𝐚𝐬𝐭 𝐋𝐞𝐟𝐭 𝐔𝐬𝐞𝐫𝐬", callback_data="broadcast_left_users"),
-            ],
-            [
-                InlineKeyboardButton("🟢 𝐒𝐞𝐭 𝐕𝐈𝐏 𝐆𝐫𝐨𝐮𝐩 𝐋𝐢𝐧𝐤", callback_data="set_register_link"),
-                InlineKeyboardButton("⚡ 𝐒𝐞𝐭 𝐏𝐚𝐧𝐞𝐥 𝐋𝐢𝐧𝐤", callback_data="set_panel_link"),
-            ],
-            [
-                InlineKeyboardButton("🛡️ 𝐒𝐞𝐭 𝐀𝐝𝐦𝐢𝐧 𝐋𝐢𝐧𝐤", callback_data="set_admin_link"),
-                InlineKeyboardButton("📣 𝐁𝐫𝐨𝐚𝐝𝐜𝐚𝐬𝐭 𝐒𝐭𝐚𝐫𝐭 𝐔𝐬𝐞𝐫𝐬", callback_data="start_broadcast"),
-            ],
-            [
-                InlineKeyboardButton("🧪 𝐏𝐫𝐞𝐯𝐢𝐞𝐰 𝐋𝐞𝐚𝐯𝐞 𝐌𝐬𝐠", callback_data="preview_farewell"),
+                InlineKeyboardButton(
+                    "📊 Left Users Count", callback_data="left_users_stats"
+                )
             ],
         ]
     )
 
 
-def format_custom_message(template: str, first_name: str, username: str) -> str:
-    clean_first_name = (first_name or "").strip() or (username or "").strip() or "Dost"
-    safe_user_name = html.escape(clean_first_name)
-    safe_user = f"@{html.escape(username)}" if username else safe_user_name
-    return (
-        template.replace("{user_name}", safe_user_name)
-        .replace("{name}", safe_user_name)
-        .replace("{username}", safe_user)
-    )
-
-
-# ================= HANDLERS =================
-async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not update.message or not update.effective_user:
-        return
-
+async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user = update.effective_user
-    add_started_user(user.id, user.first_name or "", user.username or "")
+    if not user or update.effective_chat.type != "private":
+        return
 
-    await update.message.reply_text(
-        text="✅ Aapka record save ho gaya hai. Jab bhi koi update ya offer aayega, bot ke zariye aapko mil jayega.",
+    if user.id == ADMIN_ID:
+        await update.message.reply_text(
+            "<b>Admin Panel — VIPUL X TRADER VIP</b>\n\n"
+            "नीचे दिए गए बटन से Left Users को Broadcast भेजें:",
+            parse_mode=ParseMode.HTML,
+            reply_markup=admin_panel_keyboard(),
+        )
+    else:
+        await update.message.reply_text(
+            "स्वागत है! आप <b>𝐕𝐈𝐏𝐔𝐋 𝐗 𝐓𝐑𝐀𝐃𝐄𝐑 ᵛᶦᵖ</b> से जुड़े अपडेट्स यहाँ प्राप्त कर सकते हैं।",
+            parse_mode=ParseMode.HTML,
+        )
+
+
+async def broadcast_left_users_now(
+    context: ContextTypes.DEFAULT_TYPE, notify_chat_id: int
+) -> None:
+    pending_users = get_pending_left_users()
+    if not pending_users:
+        await context.bot.send_message(
+            chat_id=notify_chat_id,
+            text="कोई नया Left User पेंडिंग नहीं है जिसे मैसेज भेजना हो।",
+        )
+        return
+
+    sent_count = 0
+    failed_count = 0
+
+    for user_id, first_name in pending_users:
+        text = build_leave_text(first_name)
+        keyboard = build_leave_keyboard()
+        try:
+            await context.bot.send_message(
+                chat_id=user_id,
+                text=text,
+                parse_mode=ParseMode.HTML,
+                reply_markup=keyboard,
+            )
+            mark_notified(user_id)
+            sent_count += 1
+        except Forbidden:
+            # यूज़र ने बॉट ब्लॉक किया है या पहले /start नहीं किया है
+            failed_count += 1
+        except TelegramError as exc:
+            logger.warning("Failed to send leave DM to %s: %s", user_id, exc)
+            failed_count += 1
+
+    await context.bot.send_message(
+        chat_id=notify_chat_id,
+        text=(
+            f"<b>Left Users Broadcast पूरा हुआ</b>\n\n"
+            f"✅ भेजा गया: <b>{sent_count}</b>\n"
+            f"⚠️ नहीं भेजा जा सका: <b>{failed_count}</b>"
+        ),
         parse_mode=ParseMode.HTML,
-        reply_markup=build_action_keyboard(),
-        disable_web_page_preview=True,
     )
 
 
-async def admin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not update.message or not update.effective_user:
+async def broadcast_left_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    user = update.effective_user
+    if not user or user.id != ADMIN_ID:
+        return
+    await broadcast_left_users_now(context, update.effective_chat.id)
+
+
+async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    if not query or not query.from_user:
         return
 
-    if not is_admin(update.effective_user.id):
-        await update.message.reply_text("⛔ Yeh panel sirf Admin ke liye hai.")
+    if query.from_user.id != ADMIN_ID:
+        await query.answer("केवल Admin ही इस बटन का उपयोग कर सकता है।", show_alert=True)
         return
 
-    context.user_data.pop("awaiting_input", None)
-    await update.message.reply_text(
-        "🎛️ <b>Admin Control Panel</b>\n"
-        "• Group mein koi welcome/farewell message nahi jayega.\n"
-        "• Leave karne wale users ka record save hota hai.\n"
-        "• <b>Broadcast Left Users</b> se aap jab chahein sirf un left users ko message bhej sakte hain.\n\n"
-        "💡 <i>Custom Emoji Tip:</i> <code>&lt;tg-emoji emoji-id=\"YOUR_EMOJI_ID\"&gt;🔥&lt;/tg-emoji&gt;</code>",
-        parse_mode=ParseMode.HTML,
-        reply_markup=build_admin_panel_keyboard(),
-    )
+    await query.answer()
+
+    if query.data == "broadcast_left_users":
+        await query.message.reply_text("⏳ Left users को मैसेज भेजा जा रहा है...")
+        await broadcast_left_users_now(context, query.message.chat_id)
+    elif query.data == "left_users_stats":
+        pending = get_pending_left_users()
+        await query.message.reply_text(
+            f"📊 अभी <b>{len(pending)}</b> left users broadcast के लिए तैयार हैं।",
+            parse_mode=ParseMode.HTML,
+        )
 
 
-async def track_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not update.chat_member:
+async def track_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    cmu = update.chat_member
+    if not cmu or cmu.chat.id != GROUP_ID:
         return
 
-    cm = update.chat_member
-    if GROUP_ID is not None and cm.chat.id != GROUP_ID:
-        return
+    old_status = cmu.old_chat_member.status
+    new_status = cmu.new_chat_member.status
+    member = cmu.new_chat_member.user
 
-    old_status = cm.old_chat_member.status
-    new_status = cm.new_chat_member.status
-    user = cm.new_chat_member.user
-
-    if not user or user.is_bot:
+    if not member or member.is_bot:
         return
 
     active_statuses = {
@@ -293,241 +271,31 @@ async def track_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE):
         ChatMemberStatus.OWNER,
         ChatMemberStatus.RESTRICTED,
     }
-    non_member_statuses = {ChatMemberStatus.LEFT, ChatMemberStatus.BANNED}
+    left_statuses = {
+        ChatMemberStatus.LEFT,
+        ChatMemberStatus.BANNED,
+    }
 
-    # Sirf leave/remove hone par record save karein; group mein koi message na bhejein
-    if old_status in active_statuses and new_status in non_member_statuses:
-        add_left_user(user.id, user.first_name or "", user.username or "")
-
-
-async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    query = update.callback_query
-    if not query or not query.from_user:
-        return
-
-    await query.answer()
-
-    if not is_admin(query.from_user.id):
-        await query.message.reply_text("⛔ Sirf Admin hi is button ka use kar sakta hai.")
-        return
-
-    data = query.data
-
-    if data == "admin_start_list":
-        users = get_started_users()
-        if not users:
-            await query.message.reply_text("📭 Abhi tak kisi user ne bot ko /start nahi kiya hai.")
-            return
-
-        lines = [f"📋 <b>Start Click Users List ({len(users)}):</b>\n"]
-        for idx, (uid, fname, uname) in enumerate(users, start=1):
-            safe_name = html.escape(fname or "No Name")
-            u_str = f"@{html.escape(uname)}" if uname else "No Username"
-            lines.append(f"{idx}. {safe_name} ({u_str}) — <code>{uid}</code>")
-
-        chunk = ""
-        for line in lines:
-            if len(chunk) + len(line) + 1 > 3900:
-                await query.message.reply_text(chunk, parse_mode=ParseMode.HTML)
-                chunk = line + "\n"
-            else:
-                chunk += line + "\n"
-        if chunk.strip():
-            await query.message.reply_text(chunk, parse_mode=ParseMode.HTML)
-
-    elif data == "admin_left_list":
-        users = get_left_users()
-        if not users:
-            await query.message.reply_text("✅ Abhi tak kisi user ne group leave nahi kiya hai.")
-            return
-
-        lines = [f"🚪 <b>Group Leave Users List ({len(users)}):</b>\n"]
-        for idx, (uid, fname, uname, left_at) in enumerate(users, start=1):
-            safe_name = html.escape(fname or "No Name")
-            u_str = f"@{html.escape(uname)}" if uname else "No Username"
-            lines.append(f"{idx}. {safe_name} ({u_str}) — <code>{uid}</code>\n    🕒 <i>{html.escape(str(left_at))}</i>")
-
-        chunk = ""
-        for line in lines:
-            if len(chunk) + len(line) + 1 > 3900:
-                await query.message.reply_text(chunk, parse_mode=ParseMode.HTML)
-                chunk = line + "\n"
-            else:
-                chunk += line + "\n"
-        if chunk.strip():
-            await query.message.reply_text(chunk, parse_mode=ParseMode.HTML)
-
-    elif data == "set_farewell_msg":
-        context.user_data["awaiting_input"] = "farewell_msg"
-        await query.message.reply_text(
-            "✍️ Apna naya <b>Leave / Farewell Message</b> bhejein (ye group mein nahi jayega, sirf users ko bhejne ke liye save hoga).\n"
-            "Aap <code>{user_name}</code>, <code>{username}</code> aur "
-            "<code>&lt;tg-emoji emoji-id=\"ID\"&gt;💔&lt;/tg-emoji&gt;</code> use kar sakte hain.",
-            parse_mode=ParseMode.HTML,
-        )
-
-    elif data == "broadcast_left_users":
-        left_users = get_left_users()
-        if not left_users:
-            await query.message.reply_text("📭 Abhi koi left user record mein nahi hai.")
-            return
-
-        context.user_data["awaiting_input"] = "broadcast_left"
-        await query.message.reply_text(
-            f"📣 <b>Broadcast to {len(left_users)} Left Users</b>\n"
-            "Jo message aap bhejna chahte hain, woh abhi bhejein.\n"
-            "• Agar aap <code>DEFAULT</code> likhenge to saved Leave Message bhej diya jayega.\n"
-            "• Message sirf left users ke pass jayega, group mein nahi.",
-            parse_mode=ParseMode.HTML,
-        )
-
-    elif data == "set_register_link":
-        context.user_data["awaiting_input"] = "register_link"
-        await query.message.reply_text("🟢 Naya <b>VIP Group Link</b> (https://...) bhejein:", parse_mode=ParseMode.HTML)
-
-    elif data == "set_panel_link":
-        context.user_data["awaiting_input"] = "panel_link"
-        await query.message.reply_text("⚡ Naya <b>SureShot Panel Link</b> (https://...) bhejein:", parse_mode=ParseMode.HTML)
-
-    elif data == "set_admin_link":
-        context.user_data["awaiting_input"] = "admin_link"
-        await query.message.reply_text("🛡️ Naya <b>Support / Admin Link</b> (https://...) bhejein:", parse_mode=ParseMode.HTML)
-
-    elif data == "start_broadcast":
-        context.user_data["awaiting_input"] = "broadcast_msg"
-        await query.message.reply_text(
-            "📣 Jo message sabhi Start Users ko bot ke through bhejna hai, woh abhi bhejein.\n"
-            "Custom emoji tags (<code>&lt;tg-emoji emoji-id=\"ID\"&gt;⚡&lt;/tg-emoji&gt;</code>) bhi kaam karenge.",
-            parse_mode=ParseMode.HTML,
-        )
-
-    elif data == "preview_farewell":
-        sample_name = query.from_user.first_name or "Vipul"
-        sample_user = query.from_user.username or "myselfvipulkumar"
-        farewell_text = format_custom_message(
-            get_setting("farewell_msg") or DEFAULT_FAREWELL_MSG, sample_name, sample_user
-        )
-        await query.message.reply_text(
-            farewell_text,
-            parse_mode=ParseMode.HTML,
-            reply_markup=build_rejoin_keyboard(),
-            disable_web_page_preview=True,
-        )
+    if old_status in active_statuses and new_status in left_statuses:
+        record_left_user(member.id, member.first_name, member.username)
+        logger.info("Recorded left member %s (%s) from %s", member.id, member.first_name, GROUP_ID)
+    elif old_status in left_statuses and new_status in active_statuses:
+        mark_user_left_active(member.id)
 
 
-async def text_input_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not update.message or not update.effective_user:
-        return
-
-    if not is_admin(update.effective_user.id):
-        return
-
-    mode = context.user_data.get("awaiting_input")
-    if not mode:
-        return
-
-    raw_text = update.message.text or ""
-    context.user_data.pop("awaiting_input", None)
-
-    if mode == "farewell_msg":
-        set_setting("farewell_msg", raw_text)
-        await update.message.reply_text(
-            f"✅ <b>Leave Message update ho gaya!</b>\n\n<b>Preview:</b>\n{raw_text}",
-            parse_mode=ParseMode.HTML,
-            reply_markup=build_admin_panel_keyboard(),
-        )
-
-    elif mode in {"register_link", "panel_link", "admin_link"}:
-        clean_url = raw_text.strip()
-        if not clean_url.startswith(("http://", "https://")):
-            await update.message.reply_text(
-                "❌ Link <code>https://</code> ya <code>http://</code> se shuru hona chahiye. Dobara `/admin` se try karein.",
-                parse_mode=ParseMode.HTML,
-            )
-            return
-        set_setting(mode, clean_url)
-        await update.message.reply_text(
-            f"✅ Link update ho gaya:\n<code>{html.escape(clean_url)}</code>",
-            parse_mode=ParseMode.HTML,
-            reply_markup=build_admin_panel_keyboard(),
-        )
-
-    elif mode == "broadcast_left":
-        users = get_left_users()
-        sent = 0
-        failed = 0
-        kb = build_rejoin_keyboard()
-        template_to_use = (
-            (get_setting("farewell_msg") or DEFAULT_FAREWELL_MSG)
-            if raw_text.strip().upper() == "DEFAULT"
-            else raw_text
-        )
-
-        for uid, fname, uname, _left_at in users:
-            personalized = format_custom_message(template_to_use, fname or "", uname or "")
-            try:
-                await context.bot.send_message(
-                    chat_id=uid,
-                    text=personalized,
-                    parse_mode=ParseMode.HTML,
-                    reply_markup=kb,
-                    disable_web_page_preview=True,
-                )
-                sent += 1
-            except Exception:
-                failed += 1
-
-        await update.message.reply_text(
-            f"📣 <b>Left Users Broadcast Complete!</b>\n"
-            f"✅ Sent via Bot: <b>{sent}</b>\n"
-            f"❌ Failed: <b>{failed}</b>",
-            parse_mode=ParseMode.HTML,
-            reply_markup=build_admin_panel_keyboard(),
-        )
-
-    elif mode == "broadcast_msg":
-        users = get_started_users()
-        sent = 0
-        failed = 0
-        kb = build_action_keyboard()
-
-        for uid, fname, uname in users:
-            personalized = format_custom_message(raw_text, fname or "", uname or "")
-            try:
-                await context.bot.send_message(
-                    chat_id=uid,
-                    text=personalized,
-                    parse_mode=ParseMode.HTML,
-                    reply_markup=kb,
-                    disable_web_page_preview=True,
-                )
-                sent += 1
-            except Exception:
-                failed += 1
-
-        await update.message.reply_text(
-            f"📣 <b>Start Users Broadcast Complete!</b>\n"
-            f"✅ Sent via Bot: <b>{sent}</b>\n"
-            f"❌ Failed: <b>{failed}</b>",
-            parse_mode=ParseMode.HTML,
-            reply_markup=build_admin_panel_keyboard(),
-        )
-
-
-def main():
+def main() -> None:
     if not BOT_TOKEN:
-        raise ValueError("BOT_TOKEN missing hai! Environment variable ya .env mein BOT_TOKEN set karein.")
+        raise RuntimeError("BOT_TOKEN environment variable set नहीं है।")
 
     init_db()
-    app = ApplicationBuilder().token(BOT_TOKEN).build()
 
+    app = Application.builder().token(BOT_TOKEN).build()
     app.add_handler(CommandHandler("start", start_cmd))
-    app.add_handler(CommandHandler("admin", admin_cmd))
+    app.add_handler(CommandHandler("broadcast_left", broadcast_left_cmd))
+    app.add_handler(CallbackQueryHandler(button_callback))
     app.add_handler(ChatMemberHandler(track_chat_member, ChatMemberHandler.CHAT_MEMBER))
-    app.add_handler(CallbackQueryHandler(callback_handler))
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, text_input_handler))
 
-    print("Bot is running...")
+    logger.info("Bot is running...")
     app.run_polling(allowed_updates=Update.ALL_TYPES)
 
 
