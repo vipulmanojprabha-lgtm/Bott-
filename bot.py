@@ -1,11 +1,14 @@
+import asyncio
 import html
 import logging
 import os
+import re
 import sqlite3
-from dotenv import load_dotenv
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ChatMemberStatus, ParseMode
-from telegram.error import Forbidden, TelegramError
+from telegram.error import BadRequest, Forbidden, TelegramError
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -14,7 +17,12 @@ from telegram.ext import (
     ContextTypes,
 )
 
-load_dotenv()
+try:
+    from dotenv import load_dotenv
+
+    load_dotenv()
+except ImportError:
+    pass
 
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
@@ -26,7 +34,8 @@ BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 ADMIN_ID = int(os.getenv("ADMIN_ID", "6054005253"))
 GROUP_ID = int(os.getenv("GROUP_ID", "-1003976156078"))
 VIP_GROUP_LINK = os.getenv("VIP_GROUP_LINK", "https://t.me/+nQIMjGjxR6gzNDJl").strip()
-DB_PATH = os.getenv("DB_PATH", "users.db")
+DB_PATH = os.getenv("DB_PATH", "users.db").strip() or "users.db"
+PORT = int(os.getenv("PORT", "10000"))
 
 DEFAULT_LEAVE_MESSAGE = """<tg-emoji emoji-id="5440431182602842059">👋</tg-emoji> क्या हाल है, {first_name} भाई!
 
@@ -37,6 +46,28 @@ DEFAULT_LEAVE_MESSAGE = """<tg-emoji emoji-id="5440431182602842059">👋</tg-emo
 <tg-emoji emoji-id="6323267435487041753">❤️‍🔥</tg-emoji> <b>एक बार फिर से Join कर लीजिए और हमारे VIP Group के Trading Signals और Predictions का फायदा उठाइए।</b>
 
 👇 नीचे दिए गए बटन पर क्लिक करके वापस आ जाइए!"""
+
+
+class HealthHandler(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.end_headers()
+        self.wfile.write(b"OK")
+
+    def do_HEAD(self) -> None:
+        self.send_response(200)
+        self.end_headers()
+
+    def log_message(self, format: str, *args) -> None:
+        return
+
+
+def start_health_server() -> None:
+    server = ThreadingHTTPServer(("0.0.0.0", PORT), HealthHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    logger.info("Health server listening on port %s", PORT)
 
 
 def init_db() -> None:
@@ -101,13 +132,10 @@ def record_left_user(user_id: int, first_name: str, username: str | None) -> Non
     conn.close()
 
 
-def mark_user_left_active(user_id: int) -> None:
+def mark_user_active(user_id: int) -> None:
     conn = sqlite3.connect(DB_PATH)
     cur = conn.cursor()
-    cur.execute(
-        "UPDATE left_users SET notified = 0 WHERE user_id = ?",
-        (user_id,),
-    )
+    cur.execute("UPDATE left_users SET notified = 1 WHERE user_id = ?", (user_id,))
     conn.commit()
     conn.close()
 
@@ -115,9 +143,7 @@ def mark_user_left_active(user_id: int) -> None:
 def get_pending_left_users() -> list[tuple[int, str]]:
     conn = sqlite3.connect(DB_PATH)
     cur = conn.cursor()
-    cur.execute(
-        "SELECT user_id, first_name FROM left_users WHERE notified = 0"
-    )
+    cur.execute("SELECT user_id, first_name FROM left_users WHERE notified = 0")
     rows = cur.fetchall()
     conn.close()
     return [(r[0], r[1] or "Member") for r in rows]
@@ -129,6 +155,15 @@ def mark_notified(user_id: int) -> None:
     cur.execute("UPDATE left_users SET notified = 1 WHERE user_id = ?", (user_id,))
     conn.commit()
     conn.close()
+
+
+def strip_custom_emoji_tags(text: str) -> str:
+    return re.sub(
+        r'<tg-emoji\b[^>]*>(.*?)</tg-emoji>',
+        r"\1",
+        text,
+        flags=re.DOTALL | re.IGNORECASE,
+    )
 
 
 def build_leave_text(first_name: str) -> str:
@@ -161,9 +196,32 @@ def admin_panel_keyboard() -> InlineKeyboardMarkup:
     )
 
 
+async def send_safe_html_message(
+    bot, chat_id: int, text: str, reply_markup=None
+) -> None:
+    try:
+        await bot.send_message(
+            chat_id=chat_id,
+            text=text,
+            parse_mode=ParseMode.HTML,
+            reply_markup=reply_markup,
+        )
+    except BadRequest as exc:
+        if "invalid custom emoji identifier" in str(exc).lower() or "can't parse entities" in str(exc).lower():
+            fallback_text = strip_custom_emoji_tags(text)
+            await bot.send_message(
+                chat_id=chat_id,
+                text=fallback_text,
+                parse_mode=ParseMode.HTML,
+                reply_markup=reply_markup,
+            )
+        else:
+            raise
+
+
 async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user = update.effective_user
-    if not user or update.effective_chat.type != "private":
+    if not user or not update.effective_chat or update.effective_chat.type != "private":
         return
 
     if user.id == ADMIN_ID:
@@ -198,16 +256,16 @@ async def broadcast_left_users_now(
         text = build_leave_text(first_name)
         keyboard = build_leave_keyboard()
         try:
-            await context.bot.send_message(
+            await send_safe_html_message(
+                context.bot,
                 chat_id=user_id,
                 text=text,
-                parse_mode=ParseMode.HTML,
                 reply_markup=keyboard,
             )
             mark_notified(user_id)
             sent_count += 1
+            await asyncio.sleep(0.05)
         except Forbidden:
-            # यूज़र ने बॉट ब्लॉक किया है या पहले /start नहीं किया है
             failed_count += 1
         except TelegramError as exc:
             logger.warning("Failed to send leave DM to %s: %s", user_id, exc)
@@ -226,14 +284,14 @@ async def broadcast_left_users_now(
 
 async def broadcast_left_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user = update.effective_user
-    if not user or user.id != ADMIN_ID:
+    if not user or user.id != ADMIN_ID or not update.effective_chat:
         return
     await broadcast_left_users_now(context, update.effective_chat.id)
 
 
 async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
-    if not query or not query.from_user:
+    if not query or not query.from_user or not query.message:
         return
 
     if query.from_user.id != ADMIN_ID:
@@ -278,9 +336,18 @@ async def track_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) 
 
     if old_status in active_statuses and new_status in left_statuses:
         record_left_user(member.id, member.first_name, member.username)
-        logger.info("Recorded left member %s (%s) from %s", member.id, member.first_name, GROUP_ID)
+        logger.info(
+            "Recorded left member %s (%s) from %s",
+            member.id,
+            member.first_name,
+            GROUP_ID,
+        )
     elif old_status in left_statuses and new_status in active_statuses:
-        mark_user_left_active(member.id)
+        mark_user_active(member.id)
+
+
+async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
+    logger.exception("Unhandled exception while processing update: %s", context.error)
 
 
 def main() -> None:
@@ -288,15 +355,17 @@ def main() -> None:
         raise RuntimeError("BOT_TOKEN environment variable set नहीं है।")
 
     init_db()
+    start_health_server()
 
     app = Application.builder().token(BOT_TOKEN).build()
     app.add_handler(CommandHandler("start", start_cmd))
     app.add_handler(CommandHandler("broadcast_left", broadcast_left_cmd))
     app.add_handler(CallbackQueryHandler(button_callback))
     app.add_handler(ChatMemberHandler(track_chat_member, ChatMemberHandler.CHAT_MEMBER))
+    app.add_error_handler(error_handler)
 
     logger.info("Bot is running...")
-    app.run_polling(allowed_updates=Update.ALL_TYPES)
+    app.run_polling(allowed_updates=Update.ALL_TYPES, drop_pending_updates=True)
 
 
 if __name__ == "__main__":
