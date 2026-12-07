@@ -21,14 +21,6 @@ GROUP_ID = int(GROUP_ID_RAW) if GROUP_ID_RAW else None
 VIP_GROUP_LINK_ENV = os.getenv("VIP_GROUP_LINK", "").strip()
 DB_FILE = "bot_data.db"
 
-DEFAULT_WELCOME_MSG = (
-    "👋 क्या हाल है, {user_name} भाई!\n\n"
-    "🔥 Welcome To VIPUL X TRADER VIP GROUP!\n\n"
-    "हमारे VIP Group में आपका स्वागत है। यहाँ आपको बेहतरीन Trading Signals और High-Quality Predictions देखने को मिलेंगे।\n\n"
-    "हमारा मकसद है कि आप बेहतर Trading Decisions ले सकें और लगातार सीखते हुए आगे बढ़ें। ❤️\n\n"
-    "👇 नीचे दिए गए VIP GROUP बटन पर क्लिक करके हमारे VIP Group से जुड़ जाइए!"
-)
-
 DEFAULT_FAREWELL_MSG = (
     "👋 क्या हाल है, {user_name} भाई!\n\n"
     "आपने शायद गलती से हमारा VIP Group Leave कर दिया है। 😢\n\n"
@@ -78,7 +70,6 @@ def init_db():
         "register_link": VIP_GROUP_LINK_ENV or "https://t.me/+nQIMjGjxR6gzNDJl",
         "panel_link": "https://t.me/myselfvipulkumar",
         "admin_link": "https://t.me/myselfvipulkumar",
-        "welcome_msg": DEFAULT_WELCOME_MSG,
         "farewell_msg": DEFAULT_FAREWELL_MSG,
     }
 
@@ -178,14 +169,7 @@ def get_vip_group_url() -> str:
     return "https://t.me/+nQIMjGjxR6gzNDJl"
 
 
-def build_welcome_keyboard() -> InlineKeyboardMarkup:
-    vip_url = get_vip_group_url()
-    return InlineKeyboardMarkup(
-        [[InlineKeyboardButton("🔐 JOIN VIP GROUP", url=vip_url)]]
-    )
-
-
-def build_farewell_keyboard() -> InlineKeyboardMarkup:
+def build_rejoin_keyboard() -> InlineKeyboardMarkup:
     vip_url = get_vip_group_url()
     return InlineKeyboardMarkup(
         [[InlineKeyboardButton("❤️ REJOIN VIP GROUP", url=vip_url)]]
@@ -202,7 +186,7 @@ def build_action_keyboard() -> InlineKeyboardMarkup:
     if panel_url.startswith(("http://", "https://")):
         top_row.append(InlineKeyboardButton("⚡ 𝐒𝐮𝐫𝐞𝐒𝐡𝐨𝐭 𝐏𝐚𝐧𝐞𝐥 🔥", url=panel_url))
     if register_url.startswith(("http://", "https://")):
-        top_row.append(InlineKeyboardButton("🔐 JOIN VIP GROUP", url=register_url))
+        top_row.append(InlineKeyboardButton("❤️ REJOIN VIP GROUP", url=register_url))
     if top_row:
         rows.append(top_row)
 
@@ -223,8 +207,8 @@ def build_admin_panel_keyboard() -> InlineKeyboardMarkup:
                 InlineKeyboardButton(f"🚪 𝐋𝐞𝐟𝐭 𝐔𝐬𝐞𝐫𝐬 ({left_count})", callback_data="admin_left_list"),
             ],
             [
-                InlineKeyboardButton("👋 𝐄𝐝𝐢𝐭 𝐖𝐞𝐥𝐜𝐨𝐦𝐞", callback_data="set_welcome_msg"),
-                InlineKeyboardButton("💔 𝐄𝐝𝐢𝐭 𝐅𝐚𝐫𝐞𝐰𝐞𝐥𝐥", callback_data="set_farewell_msg"),
+                InlineKeyboardButton("💔 𝐄𝐝𝐢𝐭 𝐋𝐞𝐚𝐯𝐞 𝐌𝐬𝐠", callback_data="set_farewell_msg"),
+                InlineKeyboardButton("📣 𝐁𝐫𝐨𝐚𝐝𝐜𝐚𝐬𝐭 𝐋𝐞𝐟𝐭 𝐔𝐬𝐞𝐫𝐬", callback_data="broadcast_left_users"),
             ],
             [
                 InlineKeyboardButton("🟢 𝐒𝐞𝐭 𝐕𝐈𝐏 𝐆𝐫𝐨𝐮𝐩 𝐋𝐢𝐧𝐤", callback_data="set_register_link"),
@@ -232,10 +216,10 @@ def build_admin_panel_keyboard() -> InlineKeyboardMarkup:
             ],
             [
                 InlineKeyboardButton("🛡️ 𝐒𝐞𝐭 𝐀𝐝𝐦𝐢𝐧 𝐋𝐢𝐧𝐤", callback_data="set_admin_link"),
-                InlineKeyboardButton("📣 𝐁𝐫𝐨𝐚𝐝𝐜𝐚𝐬𝐭 𝐀𝐥𝐥", callback_data="start_broadcast"),
+                InlineKeyboardButton("📣 𝐁𝐫𝐨𝐚𝐝𝐜𝐚𝐬𝐭 𝐒𝐭𝐚𝐫𝐭 𝐔𝐬𝐞𝐫𝐬", callback_data="start_broadcast"),
             ],
             [
-                InlineKeyboardButton("🧪 𝐓𝐞𝐬𝐭 𝐖𝐞𝐥𝐜𝐨𝐦𝐞 & 𝐅𝐚𝐫𝐞𝐰𝐞𝐥𝐥", callback_data="preview_farewell"),
+                InlineKeyboardButton("🧪 𝐏𝐫𝐞𝐯𝐢𝐞𝐰 𝐋𝐞𝐚𝐯𝐞 𝐌𝐬𝐠", callback_data="preview_farewell"),
             ],
         ]
     )
@@ -252,67 +236,6 @@ def format_custom_message(template: str, first_name: str, username: str) -> str:
     )
 
 
-async def send_welcome_for_member(context: ContextTypes.DEFAULT_TYPE, chat_id: int, user):
-    if not user or user.is_bot:
-        return
-
-    welcome_tpl = get_setting("welcome_msg") or DEFAULT_WELCOME_MSG
-    welcome_text = format_custom_message(welcome_tpl, user.first_name or "", user.username or "")
-    keyboard = build_welcome_keyboard()
-
-    # Pehle user ke DM mein bhejne ka try karein; DM block/unavailable ho to group mein bhejein
-    try:
-        await context.bot.send_message(
-            chat_id=user.id,
-            text=welcome_text,
-            parse_mode=ParseMode.HTML,
-            reply_markup=keyboard,
-            disable_web_page_preview=True,
-        )
-    except Exception:
-        try:
-            await context.bot.send_message(
-                chat_id=chat_id,
-                text=welcome_text,
-                parse_mode=ParseMode.HTML,
-                reply_markup=keyboard,
-                disable_web_page_preview=True,
-            )
-        except Exception:
-            pass
-
-
-async def send_farewell_for_member(context: ContextTypes.DEFAULT_TYPE, chat_id: int, user):
-    if not user or user.is_bot:
-        return
-
-    add_left_user(user.id, user.first_name or "", user.username or "")
-    farewell_tpl = get_setting("farewell_msg") or DEFAULT_FAREWELL_MSG
-    farewell_text = format_custom_message(farewell_tpl, user.first_name or "", user.username or "")
-    keyboard = build_farewell_keyboard()
-
-    # Bot ke zariye user ko DM bhejne ka try karein; DM possible na ho to group mein fallback bhejein
-    try:
-        await context.bot.send_message(
-            chat_id=user.id,
-            text=farewell_text,
-            parse_mode=ParseMode.HTML,
-            reply_markup=keyboard,
-            disable_web_page_preview=True,
-        )
-    except Exception:
-        try:
-            await context.bot.send_message(
-                chat_id=chat_id,
-                text=farewell_text,
-                parse_mode=ParseMode.HTML,
-                reply_markup=keyboard,
-                disable_web_page_preview=True,
-            )
-        except Exception:
-            pass
-
-
 # ================= HANDLERS =================
 async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not update.message or not update.effective_user:
@@ -321,13 +244,10 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     add_started_user(user.id, user.first_name or "", user.username or "")
 
-    welcome_tpl = get_setting("welcome_msg") or DEFAULT_WELCOME_MSG
-    text = format_custom_message(welcome_tpl, user.first_name or "", user.username or "")
-
     await update.message.reply_text(
-        text=text,
+        text="✅ Aapka record save ho gaya hai. Jab bhi koi update ya offer aayega, bot ke zariye aapko mil jayega.",
         parse_mode=ParseMode.HTML,
-        reply_markup=build_welcome_keyboard(),
+        reply_markup=build_action_keyboard(),
         disable_web_page_preview=True,
     )
 
@@ -343,8 +263,10 @@ async def admin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data.pop("awaiting_input", None)
     await update.message.reply_text(
         "🎛️ <b>Admin Control Panel</b>\n"
-        "Yahan se aap Start Users list, Left Users list, Links, Welcome/Farewell message aur Broadcast manage kar sakte hain.\n\n"
-        "💡 <i>Custom Emoji Tip:</i> Message mein <code>&lt;tg-emoji emoji-id=\"YOUR_EMOJI_ID\"&gt;🔥&lt;/tg-emoji&gt;</code> likhein.",
+        "• Group mein koi welcome/farewell message nahi jayega.\n"
+        "• Leave karne wale users ka record save hota hai.\n"
+        "• <b>Broadcast Left Users</b> se aap jab chahein sirf un left users ko message bhej sakte hain.\n\n"
+        "💡 <i>Custom Emoji Tip:</i> <code>&lt;tg-emoji emoji-id=\"YOUR_EMOJI_ID\"&gt;🔥&lt;/tg-emoji&gt;</code>",
         parse_mode=ParseMode.HTML,
         reply_markup=build_admin_panel_keyboard(),
     )
@@ -365,21 +287,17 @@ async def track_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not user or user.is_bot:
         return
 
-    non_member_statuses = {ChatMemberStatus.LEFT, ChatMemberStatus.BANNED}
     active_statuses = {
         ChatMemberStatus.MEMBER,
         ChatMemberStatus.ADMINISTRATOR,
         ChatMemberStatus.OWNER,
         ChatMemberStatus.RESTRICTED,
     }
+    non_member_statuses = {ChatMemberStatus.LEFT, ChatMemberStatus.BANNED}
 
-    # Naya member VIP Group mein join hua
-    if old_status in non_member_statuses and new_status in active_statuses:
-        await send_welcome_for_member(context, cm.chat.id, user)
-
-    # Member ne VIP Group leave kiya ya remove/ban hua
-    elif old_status in active_statuses and new_status in non_member_statuses:
-        await send_farewell_for_member(context, cm.chat.id, user)
+    # Sirf leave/remove hone par record save karein; group mein koi message na bhejein
+    if old_status in active_statuses and new_status in non_member_statuses:
+        add_left_user(user.id, user.first_name or "", user.username or "")
 
 
 async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -439,21 +357,27 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if chunk.strip():
             await query.message.reply_text(chunk, parse_mode=ParseMode.HTML)
 
-    elif data == "set_welcome_msg":
-        context.user_data["awaiting_input"] = "welcome_msg"
-        await query.message.reply_text(
-            "✍️ Apna naya <b>Welcome Message</b> bhejein.\n"
-            "Aap <code>{user_name}</code>, <code>{username}</code> aur "
-            "<code>&lt;tg-emoji emoji-id=\"ID\"&gt;🔥&lt;/tg-emoji&gt;</code> use kar sakte hain.",
-            parse_mode=ParseMode.HTML,
-        )
-
     elif data == "set_farewell_msg":
         context.user_data["awaiting_input"] = "farewell_msg"
         await query.message.reply_text(
-            "✍️ Apna naya <b>Farewell Message</b> bhejein.\n"
+            "✍️ Apna naya <b>Leave / Farewell Message</b> bhejein (ye group mein nahi jayega, sirf users ko bhejne ke liye save hoga).\n"
             "Aap <code>{user_name}</code>, <code>{username}</code> aur "
             "<code>&lt;tg-emoji emoji-id=\"ID\"&gt;💔&lt;/tg-emoji&gt;</code> use kar sakte hain.",
+            parse_mode=ParseMode.HTML,
+        )
+
+    elif data == "broadcast_left_users":
+        left_users = get_left_users()
+        if not left_users:
+            await query.message.reply_text("📭 Abhi koi left user record mein nahi hai.")
+            return
+
+        context.user_data["awaiting_input"] = "broadcast_left"
+        await query.message.reply_text(
+            f"📣 <b>Broadcast to {len(left_users)} Left Users</b>\n"
+            "Jo message aap bhejna chahte hain, woh abhi bhejein.\n"
+            "• Agar aap <code>DEFAULT</code> likhenge to saved Leave Message bhej diya jayega.\n"
+            "• Message sirf left users ke pass jayega, group mein nahi.",
             parse_mode=ParseMode.HTML,
         )
 
@@ -480,22 +404,13 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif data == "preview_farewell":
         sample_name = query.from_user.first_name or "Vipul"
         sample_user = query.from_user.username or "myselfvipulkumar"
-        welcome_text = format_custom_message(
-            get_setting("welcome_msg") or DEFAULT_WELCOME_MSG, sample_name, sample_user
-        )
         farewell_text = format_custom_message(
             get_setting("farewell_msg") or DEFAULT_FAREWELL_MSG, sample_name, sample_user
         )
         await query.message.reply_text(
-            welcome_text,
-            parse_mode=ParseMode.HTML,
-            reply_markup=build_welcome_keyboard(),
-            disable_web_page_preview=True,
-        )
-        await query.message.reply_text(
             farewell_text,
             parse_mode=ParseMode.HTML,
-            reply_markup=build_farewell_keyboard(),
+            reply_markup=build_rejoin_keyboard(),
             disable_web_page_preview=True,
         )
 
@@ -514,11 +429,10 @@ async def text_input_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
     raw_text = update.message.text or ""
     context.user_data.pop("awaiting_input", None)
 
-    if mode in {"welcome_msg", "farewell_msg"}:
-        set_setting(mode, raw_text)
-        label = "Welcome Message" if mode == "welcome_msg" else "Farewell Message"
+    if mode == "farewell_msg":
+        set_setting("farewell_msg", raw_text)
         await update.message.reply_text(
-            f"✅ <b>{label} update ho gaya!</b>\n\n<b>Preview:</b>\n{raw_text}",
+            f"✅ <b>Leave Message update ho gaya!</b>\n\n<b>Preview:</b>\n{raw_text}",
             parse_mode=ParseMode.HTML,
             reply_markup=build_admin_panel_keyboard(),
         )
@@ -534,6 +448,39 @@ async def text_input_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
         set_setting(mode, clean_url)
         await update.message.reply_text(
             f"✅ Link update ho gaya:\n<code>{html.escape(clean_url)}</code>",
+            parse_mode=ParseMode.HTML,
+            reply_markup=build_admin_panel_keyboard(),
+        )
+
+    elif mode == "broadcast_left":
+        users = get_left_users()
+        sent = 0
+        failed = 0
+        kb = build_rejoin_keyboard()
+        template_to_use = (
+            (get_setting("farewell_msg") or DEFAULT_FAREWELL_MSG)
+            if raw_text.strip().upper() == "DEFAULT"
+            else raw_text
+        )
+
+        for uid, fname, uname, _left_at in users:
+            personalized = format_custom_message(template_to_use, fname or "", uname or "")
+            try:
+                await context.bot.send_message(
+                    chat_id=uid,
+                    text=personalized,
+                    parse_mode=ParseMode.HTML,
+                    reply_markup=kb,
+                    disable_web_page_preview=True,
+                )
+                sent += 1
+            except Exception:
+                failed += 1
+
+        await update.message.reply_text(
+            f"📣 <b>Left Users Broadcast Complete!</b>\n"
+            f"✅ Sent via Bot: <b>{sent}</b>\n"
+            f"❌ Failed: <b>{failed}</b>",
             parse_mode=ParseMode.HTML,
             reply_markup=build_admin_panel_keyboard(),
         )
@@ -559,7 +506,7 @@ async def text_input_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
                 failed += 1
 
         await update.message.reply_text(
-            f"📣 <b>Broadcast Complete!</b>\n"
+            f"📣 <b>Start Users Broadcast Complete!</b>\n"
             f"✅ Sent via Bot: <b>{sent}</b>\n"
             f"❌ Failed: <b>{failed}</b>",
             parse_mode=ParseMode.HTML,
@@ -586,4 +533,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-  
